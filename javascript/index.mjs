@@ -1,9 +1,16 @@
 export const DEFAULT_BASE_URL = "https://api.sayod111.com";
 
 export class RadarClient {
-  constructor({ apiKey = null, baseUrl = DEFAULT_BASE_URL } = {}) {
+  constructor({ apiKey = null, baseUrl = DEFAULT_BASE_URL, timeoutMs = 30000 } = {}) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+      throw new RangeError("timeoutMs must be a positive integer up to 2147483647");
+    }
+    this.timeoutMs = timeoutMs;
     this.apiKey = apiKey ? String(apiKey).trim() : null;
     this.baseUrl = String(baseUrl).replace(/\/+$/, "");
+    if (this.apiKey && new URL(this.baseUrl).protocol !== "https:") {
+      throw new Error("An API key requires an HTTPS baseUrl");
+    }
   }
 
   async _req(method, path, { params = null, body = null, auth = false } = {}) {
@@ -19,21 +26,38 @@ export class RadarClient {
     }
     const headers = { Accept: "application/json" };
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
-    const opts = { method, headers };
+    const opts = { method, headers, signal: AbortSignal.timeout(this.timeoutMs) };
+    if (this.apiKey) opts.redirect = "error";
     if (body !== null) {
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
     const res = await fetch(url, opts);
     const ct = res.headers.get("content-type") || "";
-    const parsed = ct.includes("application/json") ? await res.json() : await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${JSON.stringify(parsed)}`);
+    const raw = await res.text();
+    let parsed = raw;
+    if (raw && ct.includes("application/json")) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch (error) {
+        if (res.ok) throw error;
+      }
+    }
+    if (!res.ok) {
+      const error = new Error(`HTTP ${res.status}`);
+      error.status = res.status;
+      error.body = parsed;
+      throw error;
+    }
     return parsed;
   }
 
   freshness() { return this._req("GET", "/v1/freshness"); }
   health() { return this._req("GET", "/v1/health"); }
   liveAudit(domain, mode = "shopify") { return this._req("POST", "/v1/public/live-audit", { body: { domain, mode } }); }
+  cachedAudit(domain, mode = "shopify") {
+    return this._req("POST", "/v1/public/live-audit", { body: { domain, mode, cached_only: true } });
+  }
   riaSearch({ q = "", state = "", mismatchOnly = false, limit = 15 } = {}) {
     return this._req("GET", "/v1/public/ria-search", { params: { q, state, mismatch_only: mismatchOnly ? 1 : 0, limit } });
   }
